@@ -440,6 +440,8 @@ pub struct TranslationEasingState {
     pub start: Option<Vec3>,
     /// The end translation for the interpolation.
     pub end: Option<Vec3>,
+    /// The last applied translation by the interpolation.
+    pub last_applied: Option<Vec3>,
 }
 
 /// Stores the start and end states used for interpolating the rotation of an entity.
@@ -456,6 +458,8 @@ pub struct RotationEasingState {
     pub start: Option<Quat>,
     /// The end rotation for the interpolation.
     pub end: Option<Quat>,
+    /// The last applied rotation by the interpolation.
+    pub last_applied: Option<Quat>,
 }
 
 /// Stores the start and end states used for interpolating the scale of an entity.
@@ -472,6 +476,8 @@ pub struct ScaleEasingState {
     pub start: Option<Vec3>,
     /// The end scale for the interpolation.
     pub end: Option<Vec3>,
+    /// The last applied scale by the interpolation.
+    pub last_applied: Option<Vec3>,
 }
 
 fn update_last_easing_tick(
@@ -516,27 +522,39 @@ pub fn reset_easing_states_on_transform_change(
             }
 
             if let Some(mut translation_easing) = translation_easing {
-                if let (Some(start), Some(end)) = (translation_easing.start, translation_easing.end)
+                if let Some(last_applied) = translation_easing.last_applied {
+                    if transform.translation != last_applied {
+                        *translation_easing = TranslationEasingState::default();
+                    }
+                } else if let (Some(start), Some(end)) =
+                    (translation_easing.start, translation_easing.end)
                 {
                     if transform.translation != start && transform.translation != end {
-                        translation_easing.start = None;
-                        translation_easing.end = None;
+                        *translation_easing = TranslationEasingState::default();
                     }
                 }
             }
             if let Some(mut rotation_easing) = rotation_easing {
-                if let (Some(start), Some(end)) = (rotation_easing.start, rotation_easing.end) {
+                if let Some(last_applied) = rotation_easing.last_applied {
+                    if transform.rotation != last_applied {
+                        *rotation_easing = RotationEasingState::default();
+                    }
+                } else if let (Some(start), Some(end)) =
+                    (rotation_easing.start, rotation_easing.end)
+                {
                     if transform.rotation != start && transform.rotation != end {
-                        rotation_easing.start = None;
-                        rotation_easing.end = None;
+                        *rotation_easing = RotationEasingState::default();
                     }
                 }
             }
             if let Some(mut scale_easing) = scale_easing {
-                if let (Some(start), Some(end)) = (scale_easing.start, scale_easing.end) {
+                if let Some(last_applied) = scale_easing.last_applied {
+                    if transform.scale != last_applied {
+                        *scale_easing = ScaleEasingState::default();
+                    }
+                } else if let (Some(start), Some(end)) = (scale_easing.start, scale_easing.end) {
                     if transform.scale != start && transform.scale != end {
-                        scale_easing.start = None;
-                        scale_easing.end = None;
+                        *scale_easing = ScaleEasingState::default();
                     }
                 }
             }
@@ -549,6 +567,7 @@ fn reset_translation_easing(mut query: Query<&mut TranslationEasingState>) {
     for mut easing in &mut query {
         easing.start = None;
         easing.end = None;
+        easing.last_applied = None;
     }
 }
 
@@ -557,6 +576,7 @@ fn reset_rotation_easing(mut query: Query<&mut RotationEasingState>) {
     for mut easing in &mut query {
         easing.start = None;
         easing.end = None;
+        easing.last_applied = None;
     }
 }
 
@@ -565,13 +585,14 @@ fn reset_scale_easing(mut query: Query<&mut ScaleEasingState>) {
     for mut easing in &mut query {
         easing.start = None;
         easing.end = None;
+        easing.last_applied = None;
     }
 }
 
 /// Eases the translations of entities with linear interpolation.
 fn ease_translation_lerp(
     mut query: Query<
-        (&mut Transform, &TranslationEasingState),
+        (&mut Transform, &mut TranslationEasingState),
         (
             Without<NonlinearTranslationEasing>,
             Without<NoTranslationEasing>,
@@ -581,17 +602,21 @@ fn ease_translation_lerp(
 ) {
     let overstep = time.overstep_fraction();
 
-    query.iter_mut().for_each(|(mut transform, interpolation)| {
-        if let (Some(start), Some(end)) = (interpolation.start, interpolation.end) {
-            transform.translation = start.lerp(end, overstep);
-        }
-    });
+    query
+        .iter_mut()
+        .for_each(|(mut transform, mut interpolation)| {
+            if let (Some(start), Some(end)) = (interpolation.start, interpolation.end) {
+                let translation = start.lerp(end, overstep);
+                transform.translation = translation;
+                interpolation.last_applied = Some(translation);
+            }
+        });
 }
 
 /// Eases the rotations of entities with spherical linear interpolation.
 fn ease_rotation_slerp(
     mut query: Query<
-        (&mut Transform, &RotationEasingState),
+        (&mut Transform, &mut RotationEasingState),
         (Without<NonlinearRotationEasing>, Without<NoRotationEasing>),
     >,
     time: Res<Time<Fixed>>,
@@ -600,25 +625,31 @@ fn ease_rotation_slerp(
 
     query
         .par_iter_mut()
-        .for_each(|(mut transform, interpolation)| {
+        .for_each(|(mut transform, mut interpolation)| {
             if let (Some(start), Some(end)) = (interpolation.start, interpolation.end) {
                 // Note: `slerp` will always take the shortest path, but when the two rotations are more than
                 // 180 degrees apart, this can cause visual artifacts as the rotation "flips" to the other side.
-                transform.rotation = start.slerp(end, overstep);
+                let rotation = start.slerp(end, overstep);
+                transform.rotation = rotation;
+                interpolation.last_applied = Some(rotation);
             }
         });
 }
 
 /// Eases the scales of entities with linear interpolation.
 fn ease_scale_lerp(
-    mut query: Query<(&mut Transform, &ScaleEasingState), Without<NoScaleEasing>>,
+    mut query: Query<(&mut Transform, &mut ScaleEasingState), Without<NoScaleEasing>>,
     time: Res<Time<Fixed>>,
 ) {
     let overstep = time.overstep_fraction();
 
-    query.iter_mut().for_each(|(mut transform, interpolation)| {
-        if let (Some(start), Some(end)) = (interpolation.start, interpolation.end) {
-            transform.scale = start.lerp(end, overstep);
-        }
-    });
+    query
+        .iter_mut()
+        .for_each(|(mut transform, mut interpolation)| {
+            if let (Some(start), Some(end)) = (interpolation.start, interpolation.end) {
+                let scale = start.lerp(end, overstep);
+                transform.scale = scale;
+                interpolation.last_applied = Some(scale);
+            }
+        });
 }
